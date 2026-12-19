@@ -1,7 +1,9 @@
 // No quota: Pi runs on scratch folders against a fake provider that streams scripted replies (test/fake.mjs).
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fake, words } from './fake.mjs'
 import { scratch, start, until } from './harness.mjs'
@@ -256,6 +258,37 @@ test('a nested launch survives restart until its own result, not a similar id or
     await s.say('/t-report job-10')
     assert.equal(judge(f).length, 0)
     await s.say('/t-report job-1')
+    assert.equal(judge(f).length, 1)
+    assert.equal((await s.states()).at(-1).status, 'met')
+  } finally {
+    await s.close()
+    f.close()
+  }
+})
+
+test('a session opened with an existing adapter job waits for its report even without a recorded launch', async () => {
+  const f = await fake()
+  let s = await start(f)
+  try {
+    f.script('worker', { text: 'Ready.' }, { text: 'Waiting.' }, { text: 'Done.' })
+    f.script('judge', verdict('met', 'passed'))
+    await s.say('Start')
+    const session = (await s.entries())[0].id
+    const id = randomUUID()
+    for (const state of ['running', 'exited', 'closed', 'idle', 'another session']) {
+      const job = state === 'running' ? id : randomUUID()
+      const dir = join(s.dir, 'sessions', 'rex-adapter', session, job)
+      mkdirSync(dir, { recursive: true })
+      const owner = state === 'another session' ? randomUUID() : session
+      writeFileSync(join(dir, 'run.json'), JSON.stringify({ id: job, owner, kind: 'shell', status: 'running', closed: state === 'closed' }))
+      writeFileSync(join(dir, 'activity.json'), JSON.stringify({ task: state === 'idle' ? 'completed' : 'running' }))
+      if (state === 'exited') writeFileSync(join(dir, 'exit.json'), '{}')
+    }
+    await s.close({ keep: true })
+    s = await start(f, { resume: s.dir, env: { ADAPTER: '1' } })
+    await s.say('/goal wait for the existing job')
+    assert.equal(judge(f).length, 0)
+    await s.say('/t-report ' + id)
     assert.equal(judge(f).length, 1)
     assert.equal((await s.states()).at(-1).status, 'met')
   } finally {

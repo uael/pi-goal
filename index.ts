@@ -2,6 +2,7 @@ import { Type } from 'typebox'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { Text } from '@earendil-works/pi-tui'
 import { check, type Message } from './check.ts'
+import { activeJobs } from './rex.ts'
 
 const ENTRY = 'goal'
 // How many follow-ups in a row may get no tool call from the agent before the goal pauses.
@@ -46,7 +47,7 @@ export default function (pi: ExtensionAPI) {
       pi.appendEntry('goal-job', { session: ctx.sessionManager.getSessionId(), id: details.id })
   })
 
-  function busy(ctx: ExtensionContext) {
+  function pendingJobs(ctx: ExtensionContext) {
     const session = ctx.sessionManager.getSessionId()
     const ids = new Set<string>()
     function report(value: unknown) {
@@ -65,8 +66,9 @@ export default function (pi: ExtensionAPI) {
       }
       if (ids.size && e.type === 'custom_message') report(e.details)
     }
-    return ids.size > 0
+    return ids
   }
+  const busy = (ctx: ExtensionContext) => pendingJobs(ctx).size > 0
 
   const read = (ctx: ExtensionContext) => {
     const entry = ctx.sessionManager.getBranch().findLast(e => e.type === 'custom' && e.customType === ENTRY)
@@ -205,7 +207,13 @@ export default function (pi: ExtensionAPI) {
     refused = foreign = false
     status(ctx, read(ctx))
   }
-  pi.on('session_start', show)
+  pi.on('session_start', async (event, ctx) => {
+    show(event, ctx)
+    if (!pi.getAllTools().some(tool => tool.name === 'rex_tasks')) return
+    const session = ctx.sessionManager.getSessionId()
+    const ids = await activeJobs(ctx.sessionManager.getSessionDir(), session, pendingJobs(ctx))
+    for (const id of ids) pi.appendEntry('goal-job', { session, id })
+  })
   pi.on('session_tree', show)
 
   pi.registerEntryRenderer<Goal>(ENTRY, (entry, _options, theme) => {
