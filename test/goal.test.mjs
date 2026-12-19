@@ -210,6 +210,60 @@ test('work that runs in the background: no check and no follow-up until it repor
     assert.equal((await s.states()).at(-1).status, 'met')
   }))
 
+test('clear while judging discards the old verdict and follow-up but counts usage', () =>
+  session(async (f, s) => {
+    f.script('worker', { text: 'Not yet.' })
+    const gate = Promise.withResolvers()
+    f.script('judge', verdict('unmet', 'old task', { wait: gate.promise }))
+    try {
+      await s.rpc.send({ type: 'prompt', message: '/goal obsolete' })
+      await until(() => judge(f).length === 1)
+      await s.rpc.send({ type: 'prompt', message: '/goal off' })
+    } finally {
+      gate.resolve()
+    }
+    await s.rpc.waitSettled(0)
+    assert.equal((await s.states()).at(-1).status, 'off')
+    assert.equal((await goalMessages(s)).length, 0)
+    assert.equal((await s.entries()).filter(e => e.type === 'usage').length, 1)
+  }))
+
+test('a pending reload gets an idle boundary before the next check and the goal continues once', () =>
+  session({ env: { RELOAD_ON_STOP: '1' } }, async (f, s) => {
+    f.script('worker', { text: 'Working.' }, { text: 'Done.' })
+    f.script('judge', verdict('unmet', 'one step'), verdict('met', 'complete'))
+    await s.say('/goal finish')
+    await s.rpc.waitFor(e => e.method === 'notify' && e.message === 'goal met: complete')
+    assert.equal(worker(f).length, 2)
+    assert.equal(judge(f).length, 2)
+    assert.equal((await goalMessages(s)).length, 1)
+    const entries = await s.entries()
+    const reload = entries.findIndex(e => e.customType === 'test-reloaded')
+    assert.ok(reload >= 0 && reload < entries.findIndex(e => e.type === 'usage'), 'reload before first verdict')
+  }))
+
+test('a nested launch survives restart until its own result, not a similar id or an earlier report', async () => {
+  const f = await fake()
+  let s = await start(f, { env: { HOLD_JOB: '1' } })
+  try {
+    f.script('worker', { text: 'Earlier job.' }, { tool: ['codemode', { code: 'return await tools.job({})' }] }, { text: 'Waiting.' }, { text: 'Not my job.' }, { text: 'Done.' })
+    f.script('judge', verdict('met', 'passed'))
+    await s.say('/t-report job-1')
+    await s.say('/goal the job passes')
+    assert.equal(judge(f).length, 0)
+    await s.close({ keep: true })
+    s = await start(f, { resume: s.dir })
+    await s.say('/t-report job-10')
+    assert.equal(judge(f).length, 0)
+    await s.say('/t-report job-1')
+    assert.equal(judge(f).length, 1)
+    assert.equal((await s.states()).at(-1).status, 'met')
+  } finally {
+    await s.close()
+    f.close()
+  }
+})
+
 // The compaction windows that ran: from compaction_start to the compaction_end that did not abort.
 const windows = s => s.rpc.events.filter(e => e.type === 'compaction_start' || (e.type === 'compaction_end' && !e.aborted)).reduce((all, e) => (e.type === 'compaction_start' ? [...all, [e.at]] : (all.at(-1)?.push(e.at), all)), []).filter(w => w.length === 2)
 const goalMessages = async s => (await s.entries()).filter(e => e.type === 'custom_message' && e.customType === 'goal')

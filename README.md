@@ -54,7 +54,11 @@ No check runs when the run was aborted, when it ends on a tool result (a questio
 
 No check runs either while a compaction waits or runs. A run in which another extension cancelled a compaction, or that the prompt of another extension started or joined, such as a capture that a compaction follows, is not continued. Once it settled and the compaction that follows it is over, the check reads the compacted session, and the goal goes on only if nothing else started meanwhile, such as a run that the extension resumes, whose own stop is then checked.
 
-No check runs while work started in the background still runs. A tool starts such work when its result details hold an `id` and a `status` of `running`, `queued` or `launching`. A later message whose details name that id reports its end. The run then settles, and the stop of the run that the report starts is checked.
+No check runs while work started in the background still runs. A tool starts such work when its result details hold an `id` and a `status` of `running`, `queued` or `launching`. Each launch is recorded on the session branch, including calls inside codemode. A later custom message reports completion with that id or a receipt such as `id/result.json` in its details. The goal waits across reloads and restarts until the report starts a run, then checks at that run's stop.
+
+Clearing or replacing a goal while its check runs discards the verdict, not the usage.
+
+An extension loaded before pi-goal can emit `pi.events.emit('goal:defer', {})` in `agent_before_settle` when it needs Pi to settle first. For example, it can then queue a reload command in `agent_settled`. Pi dispatches the deferred check after the reload. A new message supersedes the deferred check.
 
 The goal is stored in the session branch, so it survives `/reload`, resume and compaction.
 

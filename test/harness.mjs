@@ -20,9 +20,11 @@ export function scratch(f, { resume, env = {}, compaction = false } = {}) {
   for (const d of ['agent', 'home', 'work', 'sessions']) mkdirSync(dir + '/' + d, { recursive: true })
   writeFileSync(dir + '/agent/models.json', JSON.stringify({ providers: { fake: { baseUrl: f.url, api: 'openai-completions', apiKey: 'fake', models: [model('worker', 1), model('judge', 0.1)] } } }))
   writeFileSync(dir + '/agent/settings.json', JSON.stringify({ defaultProvider: 'fake', defaultModel: 'worker', defaultThinkingLevel: 'off', defaultTools: ['+codemode'], goal: { model: 'fake/judge' }, retry: { enabled: false }, compaction: compaction ? { enabled: true, reserveTokens: 2000, keepRecentTokens: 300 } : { enabled: false } }))
+  const extensions = [repo, repo + 'test/helper.ts']
+  if (env.RELOAD_ON_STOP) extensions.reverse()
   return {
     dir,
-    args: ['--no-skills', '--no-context-files', '--session-dir', dir + '/sessions', ...(resume ? ['--continue'] : []), '-e', repo, '-e', repo + 'test/helper.ts'],
+    args: ['--no-skills', '--no-context-files', '--session-dir', dir + '/sessions', ...(resume ? ['--continue'] : []), ...extensions.flatMap(path => ['-e', path])],
     options: { cwd: dir + '/work', env: { ...process.env, HOME: dir + '/home', PI_CODING_AGENT_DIR: dir + '/agent', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', ...env } },
   }
 }
