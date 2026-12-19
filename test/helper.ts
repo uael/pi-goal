@@ -84,6 +84,11 @@ export default function (pi: ExtensionAPI) {
   })
   pi.on('agent_settled', (event, ctx) => {
     if (phase !== 'capturing' || event.aborted) return
+    const last = ctx.sessionManager.getBranch().findLast(e => e.type === 'message')
+    if (last?.type === 'message' && last.message.role === 'assistant' && last.message.stopReason === 'error') {
+      phase = 'idle'
+      return
+    }
     if (!ctx.sessionManager.getBranch().some(e => e.type === 'message' && e.message.role === 'user' && JSON.stringify(e.message.content).includes('capture before the compaction'))) return
     phase = 'compacting'
     ctx.compact({
