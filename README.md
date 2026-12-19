@@ -50,7 +50,11 @@ The goal pauses, and a message of the owner or `/goal resume` continues it, when
 - the agent made no tool call in three follow-ups in a row;
 - the check fails, such as a provider error or a timeout of 30 s.
 
-No check runs when the run was aborted, when it ends on a tool result (a question that waits for its answer), or when a message is pending. When another extension takes over a compaction, the goal waits for it and sends its follow-up only if nothing else started meanwhile.
+No check runs when the run was aborted, when it ends on a tool result (a question that waits for its answer), or when a message is pending.
+
+No check runs either while a compaction waits or runs. A run in which another extension cancelled a compaction, or that the prompt of another extension started or joined, such as a capture that a compaction follows, is not continued. Once it settled and the compaction that follows it is over, the check reads the compacted session, and the goal goes on only if nothing else started meanwhile, such as a run that the extension resumes, whose own stop is then checked.
+
+No check runs while work started in the background still runs. A tool starts such work when its result details hold an `id` and a `status` of `running`, `queued` or `launching`. A later message whose details name that id reports its end. The run then settles, and the stop of the run that the report starts is checked.
 
 The goal is stored in the session branch, so it survives `/reload`, resume and compaction.
 
@@ -75,7 +79,7 @@ A real check reads about 11,000 to 18,000 input tokens. The conversation budget 
 npm test
 ```
 
-The tests start Pi on scratch folders against a fake local provider with scripted replies, so they use no quota. They cover a met goal, an unmet one, a blocked one, aborts (also during a check), the stall pause, a failing check, reload, restart, compaction in three forms, the codemode tool and print mode.
+The tests start Pi on scratch folders against a fake local provider with scripted replies, so they use no quota. They cover a met goal, an unmet one, a blocked one, aborts (also during a check), the stall pause, a failing check, reload, restart, background work, compaction in four forms, the codemode tool and print mode.
 
 `test/eval.ts` measures the check on `test/cases.mjs`: `node test/run-eval.mjs out.json provider/model-id 3`, then `node test/summary.mjs out.json`. `GOAL_EXT=<path>` loads one more extension, such as a provider. `node test/real-cases.mjs cases.json 24` cuts your own recent sessions at a normal stop, and `GOAL_CASES=cases.json` runs the eval on them to measure the cost on real sizes.
 
