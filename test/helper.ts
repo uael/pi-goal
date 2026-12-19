@@ -6,6 +6,14 @@ export default function (pi: ExtensionAPI) {
   // /reload, as in the TUI.
   pi.registerCommand('t-reload', { description: 'Reload', handler: async (_, ctx) => void (await ctx.reload()) })
 
+  if (process.env.ADAPTER) pi.registerTool({
+    name: 'rex_tasks',
+    label: 'Tasks',
+    description: 'Adapter present',
+    parameters: Type.Object({}),
+    async execute() { throw Error('Recovery must not call a tool') },
+  })
+
   // A package update must run at an idle boundary. The fresh extension marks the order in the session.
   pi.on('agent_before_settle', () => {
     if (process.env.RELOAD_ON_STOP) pi.events.emit('goal:defer', {})
