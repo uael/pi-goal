@@ -58,7 +58,7 @@ No check runs either while a compaction waits or runs. A run in which another ex
 
 No check runs while work started in the background still runs. A tool starts such work when its result details hold an `id` and a `status` of `running`, `queued` or `launching`. Each launch is recorded on the session branch, including calls inside codemode. A later custom message reports completion with that id or a receipt such as `id/result.json` in its details. The goal waits across reloads and restarts until the report starts a run, then checks at that run's stop.
 
-With pi-rex-adapter, opening or reloading a session also recovers running shell jobs and agents launched before pi-goal recorded their IDs. It reads the local task metadata at session start, not the task output.
+With pi-rex-adapter, opening or reloading a session also recovers running shell jobs and agents launched before pi-goal recorded their IDs. An agent can also resume in its own tab after a report. Before checking or acting on a verdict, the goal checks local activity records for running agents. It does not read task output.
 
 Clearing or replacing a goal while its check runs discards the verdict, not the usage.
 
