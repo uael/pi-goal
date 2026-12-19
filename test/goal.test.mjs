@@ -281,6 +281,26 @@ test('a nested launch survives restart until its own result, not a similar id or
   }
 })
 
+test('an agent that resumes after a failure holds the goal until its next report', () =>
+  session({ env: { ADAPTER: '1' } }, async (f, s) => {
+    f.script('worker', { text: 'Previous report.' }, { text: 'Waiting.' }, { text: 'Passed.' })
+    f.script('judge', verdict('met', 'passed'))
+    const id = randomUUID()
+    await s.say('/t-report ' + id)
+    const owner = (await s.entries())[0].id
+    const dir = join(s.dir, 'sessions', 'rex-adapter', owner, id)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'run.json'), JSON.stringify({ id, owner, kind: 'agent', status: 'running' }))
+    const activity = task => writeFileSync(join(dir, 'activity.json'), JSON.stringify({ task }))
+    activity('running')
+    await s.say('/goal wait for the resumed agent')
+    assert.equal(judge(f).length, 0)
+    activity('completed')
+    await s.say('/t-report ' + id)
+    assert.equal(judge(f).length, 1)
+    assert.equal((await s.states()).at(-1).status, 'met')
+  }))
+
 test('a session opened with an existing adapter job waits for its report even without a recorded launch', async () => {
   const f = await fake()
   let s = await start(f)

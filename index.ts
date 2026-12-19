@@ -72,7 +72,14 @@ export default function (pi: ExtensionAPI) {
     }
     return ids
   }
-  const busy = (ctx: ExtensionContext) => pendingJobs(ctx).size > 0
+  // A persistent agent can start a new turn in its own tab without a new launch in this one.
+  async function busy(ctx: ExtensionContext) {
+    const pending = pendingJobs(ctx)
+    if (pending.size) return true
+    if (!pi.getAllTools().some(tool => tool.name === 'rex_tasks')) return false
+    const { sessionManager } = ctx
+    return (await activeJobs(sessionManager.getSessionDir(), sessionManager.getSessionId(), pending, true)).length > 0
+  }
 
   const read = (ctx: ExtensionContext) => {
     const entry = ctx.sessionManager.getBranch().findLast(e => e.type === 'custom' && e.customType === ENTRY)
@@ -105,6 +112,7 @@ export default function (pi: ExtensionAPI) {
   // Decides whether the goal holds. Returns the follow-up that keeps the agent working, or nothing when the goal ended.
   async function judge(ctx: ExtensionContext, goal: Goal, messages: readonly Message[], valid = () => true) {
     const current = () => read(ctx) === goal && !ctx.hasPendingMessages() && !compaction && valid()
+    if (await busy(ctx) || !current()) return
     let verdict
     let model
     try {
@@ -112,14 +120,14 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.setWorkingMessage('Checking the goal…')
       verdict = await check(ctx.modelRegistry, model, goal.condition, messages, ctx.signal)
     } catch (error) {
-      if (current()) save(ctx, { ...goal, status: 'paused', reason: 'the check failed: ' + (error as Error).message })
+      if (!(await busy(ctx)) && current()) save(ctx, { ...goal, status: 'paused', reason: 'the check failed: ' + (error as Error).message })
       return
     } finally {
       ctx.ui.setWorkingMessage()
     }
     pi.appendUsage({ kind: 'goal check', provider: model.provider, model: model.id, usage: verdict.usage })
     // The owner can replace or clear the goal while the independent request runs.
-    if (!current()) return
+    if (await busy(ctx) || !current()) return
     const next = { ...goal, checks: goal.checks + 1, reason: verdict.reason }
     if (verdict.verdict === 'met') return void save(ctx, { ...next, status: 'met' })
     if (verdict.verdict === 'blocked') return void save(ctx, { ...next, status: 'paused' })
@@ -137,7 +145,7 @@ export default function (pi: ExtensionAPI) {
     failed ||= event.outcome !== 'completed'
     const goal = read(ctx)
     const { contextMessages, pendingMessages } = event.context
-    if (goal?.status !== 'active' || failed || event.continue || pendingMessages.length || refused || foreign || busy(ctx)) return
+    if (goal?.status !== 'active' || failed || event.continue || pendingMessages.length || refused || foreign) return
     // A run that ends on a tool result, such as a question that was dismissed, waits for its answer.
     if (contextMessages.at(-1)?.role !== 'assistant') return
     const text = await judge(ctx, goal, contextMessages)
@@ -158,7 +166,7 @@ export default function (pi: ExtensionAPI) {
         continue
       }
       const goal = read(ctx)
-      if (goal?.status !== 'active' || !quiet() || busy(ctx)) return
+      if (goal?.status !== 'active' || !quiet()) return
       const text = await judge(ctx, goal, ctx.sessionManager.buildSessionProjection().messages, quiet)
       // A compaction that started during the check replaces what it read: the check runs again once it is over.
       if (compaction) continue
