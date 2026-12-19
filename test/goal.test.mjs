@@ -106,6 +106,21 @@ test('a run that ends on a tool result, as a dismissed question does, is not che
     assert.equal((await s.states()).at(-1).status, 'met')
   }))
 
+test('a failed extension prompt does not trigger a deferred check or spend a stall', () =>
+  session(async (f, s) => {
+    f.script('worker', { status: 403 }, { status: 403 }, { text: 'Recovered.' })
+    f.script('judge', verdict('met', 'recovered'))
+    await s.say('/goal finish')
+    await s.say('/t-capture')
+    assert.equal((await s.entries()).filter(e => e.message?.stopReason === 'error').length, 2)
+    await new Promise(done => setTimeout(done, 200))
+    assert.equal(judge(f).length, 0)
+    await s.say('try again')
+    assert.equal(judge(f).length, 1)
+    assert.match(words(judge(f)[0].messages.at(-1)), /Recovered\./)
+    assert.deepEqual((await s.states()).map(g => [g.status, g.checks]), [['active', 0], ['met', 1]])
+  }))
+
 test('a check that fails pauses the goal and says why', () =>
   session(async (f, s) => {
     f.script('worker', { text: 'Done.' })
@@ -366,6 +381,21 @@ test('a capture that an extension asks for while the session waits: no check and
     assert.equal(followUps.length, 1)
     assert.ok(followUps[0].at > compaction[1], 'sent after the compaction')
     assert.equal((await s.states()).at(-1).status, 'met')
+  }))
+
+test('a failed summary after a capture does not start another goal request', () =>
+  session({ compaction: true }, async (f, s) => {
+    f.script('worker', ...padded, { status: 403 }, { text: 'captured' }, { status: 403 }, { text: 'Recovered.' })
+    f.script('judge', verdict('met', 'recovered'))
+    await pad(s)
+    await s.say('/goal finish')
+    await s.say('/t-capture')
+    await s.rpc.waitFor(e => e.type === 'compaction_end' && e.errorMessage)
+    await new Promise(done => setTimeout(done, 200))
+    assert.equal(judge(f).length, 0)
+    await s.say('try again')
+    assert.equal(judge(f).length, 1)
+    assert.match(words(judge(f)[0].messages.at(-1)), /Recovered\./)
   }))
 
 test('a threshold compaction that no extension takes over is Pi\'s own: the goal is checked after it, on the compacted context', () =>

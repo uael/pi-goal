@@ -50,6 +50,8 @@ The goal pauses, and a message of the owner or `/goal resume` continues it, when
 - the agent made no tool call in three follow-ups in a row;
 - the check fails, such as a provider error or a timeout of 30 s.
 
+If the agent request or the compaction fails, the goal stays active without a check or follow-up. The next successful turn can be checked.
+
 No check runs when the run was aborted, when it ends on a tool result (a question that waits for its answer), or when a message is pending.
 
 No check runs either while a compaction waits or runs. A run in which another extension cancelled a compaction, or that the prompt of another extension started or joined, such as a capture that a compaction follows, is not continued. Once it settled and the compaction that follows it is over, the check reads the compacted session, and the goal goes on only if nothing else started meanwhile, such as a run that the extension resumes, whose own stop is then checked.

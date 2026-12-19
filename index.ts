@@ -35,6 +35,10 @@ export default function (pi: ExtensionAPI) {
   // ends it.
   let refused = false
   let foreign = false
+  // A deferred check can outlive the run that requested it. Neither a failed
+  // worker request nor a failed summary is a stop to judge. A new turn can recover.
+  let failed = false
+  pi.on('turn_start', () => { failed = false })
   let own: string | undefined
   let compaction: Promise<void> | undefined
   let ended: (() => void) | undefined
@@ -130,9 +134,10 @@ export default function (pi: ExtensionAPI) {
 
   // The normal stop of a run, before it settles: the check runs here, so that the follow-up goes on in the same run.
   pi.on('agent_before_settle', async (event, ctx) => {
+    failed ||= event.outcome !== 'completed'
     const goal = read(ctx)
     const { contextMessages, pendingMessages } = event.context
-    if (goal?.status !== 'active' || event.outcome !== 'completed' || event.continue || pendingMessages.length || refused || foreign || busy(ctx)) return
+    if (goal?.status !== 'active' || failed || event.continue || pendingMessages.length || refused || foreign || busy(ctx)) return
     // A run that ends on a tool result, such as a question that was dismissed, waits for its answer.
     if (contextMessages.at(-1)?.role !== 'assistant') return
     const text = await judge(ctx, goal, contextMessages)
@@ -145,7 +150,7 @@ export default function (pi: ExtensionAPI) {
   // extension resumes after its compaction, whose own stop is checked.
   const at = (ctx: ExtensionContext) => ctx.sessionManager.getBranch().findLast(e => e.type === 'message' || e.type === 'custom_message')?.id
   async function later(ctx: ExtensionContext, before: string) {
-    const quiet = () => !compaction && ctx.isIdle() && !ctx.hasPendingMessages() && at(ctx) === before
+    const quiet = () => !failed && !compaction && ctx.isIdle() && !ctx.hasPendingMessages() && at(ctx) === before
     for (;;) {
       await new Promise(done => setTimeout(done))
       if (compaction) {
@@ -169,7 +174,7 @@ export default function (pi: ExtensionAPI) {
     if (goal?.status !== 'active') return
     if (event.aborted) return save(ctx, { ...goal, status: 'paused', reason: 'interrupted' })
     // Pi dispatches commands sent during settlement in order, against the new extension after a reload.
-    const before = waited && at(ctx)
+    const before = waited && !failed && at(ctx)
     if (before) pi.sendUserMessage('/goal-check ' + before, { expandPromptTemplates: true })
   })
 
@@ -192,6 +197,7 @@ export default function (pi: ExtensionAPI) {
     over()
   })
   pi.on('session_compact_failed', event => {
+    failed ||= !event.aborted
     refused ||= event.aborted
     over()
   })
