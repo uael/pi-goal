@@ -17,6 +17,7 @@ export async function fake() {
       requests.push(entry)
       let closed = false
       res.on('close', () => (closed = true))
+      if (reply.wait) await reply.wait
       if (reply.delay) await new Promise(done => setTimeout(done, reply.delay))
       if (reply.status) {
         res.writeHead(reply.status, { 'content-type': 'application/json' })

@@ -6,6 +6,23 @@ export default function (pi: ExtensionAPI) {
   // /reload, as in the TUI.
   pi.registerCommand('t-reload', { description: 'Reload', handler: async (_, ctx) => void (await ctx.reload()) })
 
+  // A package update must run at an idle boundary. The fresh extension marks the order in the session.
+  pi.on('agent_before_settle', () => {
+    if (process.env.RELOAD_ON_STOP) pi.events.emit('goal:defer', {})
+  })
+  pi.on('agent_settled', () => {
+    if (!process.env.RELOAD_ON_STOP) return
+    delete process.env.RELOAD_ON_STOP
+    pi.sendUserMessage('/t-reload', { expandPromptTemplates: true })
+  })
+  pi.on('session_start', event => {
+    if (event.reason === 'reload') pi.appendEntry('test-reloaded', {})
+  })
+  pi.registerCommand('t-report', {
+    description: 'Report completion',
+    handler: async id => pi.sendMessage({ customType: 'job', content: id + ' complete', details: { results: [{ id }] }, display: true }, { triggerTurn: true }),
+  })
+
   // A question that the owner dismisses: its tool result ends the run.
   pi.registerTool({
     name: 'ask',
@@ -30,7 +47,7 @@ export default function (pi: ExtensionAPI) {
     },
   })
   pi.on('agent_settled', () => {
-    if (!job) return
+    if (!job || process.env.HOLD_JOB) return
     const id = job
     job = undefined
     setTimeout(() => pi.sendMessage({ customType: 'job', content: id + ' ended: passed', display: true, details: { receipts: [id + '/result.json'] } }, { triggerTurn: true }), 400)

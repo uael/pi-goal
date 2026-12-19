@@ -38,27 +38,35 @@ export default function (pi: ExtensionAPI) {
   let compaction: Promise<void> | undefined
   let ended: (() => void) | undefined
 
-  // Work that a tool started in the background, by session: its result details hold an id and a status of running,
-  // queued or launching, and a later message whose details name that id reports its end. While such work runs the goal
-  // neither checks nor continues: the run settles, and the stop of the run that the report starts is checked. A reload
-  // runs this module again in the same process, so the work outlives it there.
-  const background: Map<string, Set<string>> = ((globalThis as Record<symbol, unknown>)[Symbol.for('pi-goal.background')] ??= new Map()) as Map<string, Set<string>>
-  const work = (ctx: ExtensionContext) => {
-    const id = ctx.sessionManager.getSessionId()
-    if (!background.has(id)) background.set(id, new Set())
-    return background.get(id)!
-  }
-  function busy(ctx: ExtensionContext) {
-    const ids = work(ctx)
-    if (!ids.size) return false
-    const reported = ctx.sessionManager.getBranch().flatMap(e => (e.type === 'custom_message' && e.details !== undefined ? [JSON.stringify(e.details)] : [])).join('\n')
-    for (const id of ids) if (reported.includes(id)) ids.delete(id)
-    return ids.size > 0
-  }
+  // A nested tool's result details need not appear in the outer tool's reply. Record the launch
+  // on this branch so a restart can still pair it with a later receipt in the same session.
   pi.on('tool_result', (event, ctx) => {
     const details = event.details as { id?: unknown; status?: unknown } | undefined
-    if (typeof details?.id === 'string' && ['running', 'queued', 'launching'].includes(details.status as string)) work(ctx).add(details.id)
+    if (typeof details?.id === 'string' && details.id && ['running', 'queued', 'launching'].includes(details.status as string))
+      pi.appendEntry('goal-job', { session: ctx.sessionManager.getSessionId(), id: details.id })
   })
+
+  function busy(ctx: ExtensionContext) {
+    const session = ctx.sessionManager.getSessionId()
+    const ids = new Set<string>()
+    function report(value: unknown) {
+      if (typeof value === 'string') {
+        ids.delete(value)
+        // Some runners report a receipt path rather than a separate id.
+        if (value.includes('/')) ids.delete(value.split('/', 1)[0]!)
+      } else if (value && typeof value === 'object') {
+        for (const field of Object.values(value)) report(field)
+      }
+    }
+    for (const e of ctx.sessionManager.getBranch()) {
+      if (e.type === 'custom' && e.customType === 'goal-job') {
+        const job = e.data as { session: string; id: string }
+        if (job.session === session) ids.add(job.id)
+      }
+      if (ids.size && e.type === 'custom_message') report(e.details)
+    }
+    return ids.size > 0
+  }
 
   const read = (ctx: ExtensionContext) => {
     const entry = ctx.sessionManager.getBranch().findLast(e => e.type === 'custom' && e.customType === ENTRY)
@@ -89,7 +97,8 @@ export default function (pi: ExtensionAPI) {
   }
 
   // Decides whether the goal holds. Returns the follow-up that keeps the agent working, or nothing when the goal ended.
-  async function judge(ctx: ExtensionContext, goal: Goal, messages: readonly Message[]) {
+  async function judge(ctx: ExtensionContext, goal: Goal, messages: readonly Message[], valid = () => true) {
+    const current = () => read(ctx) === goal && !ctx.hasPendingMessages() && !compaction && valid()
     let verdict
     let model
     try {
@@ -97,11 +106,14 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.setWorkingMessage('Checking the goal…')
       verdict = await check(ctx.modelRegistry, model, goal.condition, messages, ctx.signal)
     } catch (error) {
-      return void save(ctx, { ...goal, status: 'paused', reason: 'the check failed: ' + (error as Error).message })
+      if (current()) save(ctx, { ...goal, status: 'paused', reason: 'the check failed: ' + (error as Error).message })
+      return
     } finally {
       ctx.ui.setWorkingMessage()
     }
     pi.appendUsage({ kind: 'goal check', provider: model.provider, model: model.id, usage: verdict.usage })
+    // The owner can replace or clear the goal while the independent request runs.
+    if (!current()) return
     const next = { ...goal, checks: goal.checks + 1, reason: verdict.reason }
     if (verdict.verdict === 'met') return void save(ctx, { ...next, status: 'met' })
     if (verdict.verdict === 'blocked') return void save(ctx, { ...next, status: 'paused' })
@@ -110,6 +122,9 @@ export default function (pi: ExtensionAPI) {
     save(ctx, { ...next, stalls })
     return 'The goal does not hold yet: ' + verdict.reason + '\n\nGoal: ' + goal.condition + '\nKeep working on it, and show the evidence in the conversation when you think it holds.'
   }
+
+  // An earlier boundary handler can request an idle boundary, for example to reload packages.
+  pi.events.on('goal:defer', () => { foreign = true })
 
   // The normal stop of a run, before it settles: the check runs here, so that the follow-up goes on in the same run.
   pi.on('agent_before_settle', async (event, ctx) => {
@@ -126,10 +141,9 @@ export default function (pi: ExtensionAPI) {
   // that one of them started. No check runs while a compaction waits or runs. Once it is over, the check reads what the
   // session holds then, and the goal goes on unless something else started meanwhile, such as the run that the
   // extension resumes after its compaction, whose own stop is checked.
-  async function later(ctx: ExtensionContext) {
-    const at = () => ctx.sessionManager.getBranch().findLast(e => e.type === 'message' || e.type === 'custom_message')?.id
-    const before = at()
-    const quiet = () => !compaction && ctx.isIdle() && !ctx.hasPendingMessages() && at() === before
+  const at = (ctx: ExtensionContext) => ctx.sessionManager.getBranch().findLast(e => e.type === 'message' || e.type === 'custom_message')?.id
+  async function later(ctx: ExtensionContext, before: string) {
+    const quiet = () => !compaction && ctx.isIdle() && !ctx.hasPendingMessages() && at(ctx) === before
     for (;;) {
       await new Promise(done => setTimeout(done))
       if (compaction) {
@@ -138,7 +152,7 @@ export default function (pi: ExtensionAPI) {
       }
       const goal = read(ctx)
       if (goal?.status !== 'active' || !quiet() || busy(ctx)) return
-      const text = await judge(ctx, goal, ctx.sessionManager.buildSessionProjection().messages)
+      const text = await judge(ctx, goal, ctx.sessionManager.buildSessionProjection().messages, quiet)
       // A compaction that started during the check replaces what it read: the check runs again once it is over.
       if (compaction) continue
       if (text && quiet()) pi.sendMessage({ customType: ENTRY, content: text, display: false }, { triggerTurn: true })
@@ -152,8 +166,16 @@ export default function (pi: ExtensionAPI) {
     refused = foreign = false
     if (goal?.status !== 'active') return
     if (event.aborted) return save(ctx, { ...goal, status: 'paused', reason: 'interrupted' })
-    // After a reload during the check, the context is stale and the call fails: the goal then waits for the next stop.
-    if (waited) later(ctx).catch(() => {})
+    // Pi dispatches commands sent during settlement in order, against the new extension after a reload.
+    const before = waited && at(ctx)
+    if (before) pi.sendUserMessage('/goal-check ' + before, { expandPromptTemplates: true })
+  })
+
+  pi.registerCommand('goal-check', {
+    description: 'Continue a deferred check at the given message, unless the conversation has moved on',
+    handler: async (before, ctx) => {
+      if (before && before === at(ctx)) void later(ctx, before).catch(() => {})
+    },
   })
 
   pi.on('session_before_compact', () => {
