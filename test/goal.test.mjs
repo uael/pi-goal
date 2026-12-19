@@ -16,14 +16,15 @@ const trace = f => f.requests.map(r => r.model + ': ' + r.last.slice(0, 70).repl
 async function session(options, body) {
   if (typeof options === 'function') [options, body] = [{}, options]
   const f = await fake()
-  const s = await start(f, options)
+  let s
   try {
+    s = await start(f, options)
     await body(f, s)
   } catch (error) {
-    error.message += '\n--- requests\n' + trace(f) + '\n--- stderr\n' + s.rpc.stderr.slice(-600)
+    error.message += '\n--- requests\n' + trace(f) + '\n--- stderr\n' + (s?.rpc.stderr.slice(-600) ?? '')
     throw error
   } finally {
-    await s.close()
+    await s?.close()
     f.close()
   }
 }

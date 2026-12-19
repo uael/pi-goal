@@ -1,5 +1,7 @@
 // Starts "pi --mode rpc" with the goal and test/helper.ts, on a scratch folder and a fake provider: no quota is used.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Rpc } from './rpc.mjs'
 
 const repo = new URL('..', import.meta.url).pathname
@@ -14,7 +16,7 @@ export async function until(test, ms = 15_000) {
 // A scratch folder for Pi, with the fake provider: "worker" does the work and "judge" checks the goal. Options: resume (the
 // folder of an earlier start), env, compaction. Returns the folder, the arguments and the spawn options for Pi.
 export function scratch(f, { resume, env = {}, compaction = false } = {}) {
-  const dir = resume ?? mkdtempSync(repo + 'tmp/run-')
+  const dir = resume ?? mkdtempSync(join(tmpdir(), 'pi-goal-'))
   for (const d of ['agent', 'home', 'work', 'sessions']) mkdirSync(dir + '/' + d, { recursive: true })
   writeFileSync(dir + '/agent/models.json', JSON.stringify({ providers: { fake: { baseUrl: f.url, api: 'openai-completions', apiKey: 'fake', models: [model('worker', 1), model('judge', 0.1)] } } }))
   writeFileSync(dir + '/agent/settings.json', JSON.stringify({ defaultProvider: 'fake', defaultModel: 'worker', defaultThinkingLevel: 'off', defaultTools: ['+codemode'], goal: { model: 'fake/judge' }, retry: { enabled: false }, compaction: compaction ? { enabled: true, reserveTokens: 2000, keepRecentTokens: 300 } : { enabled: false } }))
