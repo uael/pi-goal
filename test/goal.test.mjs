@@ -193,6 +193,23 @@ test('an abort while the check runs pauses the goal and sends no follow-up', () 
     assert.equal(worker(f).length, 1, 'no follow-up ran')
   }))
 
+test('work that runs in the background: no check and no follow-up until it reports, then the run that its report starts is checked', () =>
+  session(async (f, s) => {
+    f.script('worker', { tool: ['codemode', { code: 'return await tools.job({})' }] }, { text: 'The job runs: I wait for its report.' }, { text: 'The job passed. Done.' })
+    f.script('judge', verdict('met', 'the job passed'))
+    const n = s.rpc.settled()
+    await s.say('/goal the job passes')
+    await s.rpc.waitSettled(n + 1)
+    await until(() => judge(f).length === 1)
+    const report = worker(f).find(r => said(r) === 'job-1 ended: passed')
+    assert.ok(report, 'the report started a run')
+    assert.ok(judge(f).every(r => r.at > report.at), 'no check ran while the job ran')
+    assert.equal(worker(f).filter(r => said(r).startsWith('The goal does not hold yet')).length, 0)
+    await s.rpc.waitSettled(n + 1)
+    await new Promise(done => setTimeout(done, 200))
+    assert.equal((await s.states()).at(-1).status, 'met')
+  }))
+
 // The compaction windows that ran: from compaction_start to the compaction_end that did not abort.
 const windows = s => s.rpc.events.filter(e => e.type === 'compaction_start' || (e.type === 'compaction_end' && !e.aborted)).reduce((all, e) => (e.type === 'compaction_start' ? [...all, [e.at]] : (all.at(-1)?.push(e.at), all)), []).filter(w => w.length === 2)
 const goalMessages = async s => (await s.entries()).filter(e => e.type === 'custom_message' && e.customType === 'goal')
@@ -200,39 +217,67 @@ const slow = { text: 'SUMMARY of the work so far', delay: 400 }
 const pad = async s => { for (let i = 0; i < 3; i++) await s.say('padding ' + 'word '.repeat(400)) }
 const padded = [{ text: 'ok' }, { text: 'ok' }, { text: 'ok' }]
 
-test('a compaction that an extension takes over: the goal sends nothing during it, and the run that the extension resumes is the one checked', () =>
+test('a compaction that an extension takes over: the goal checks and sends nothing until it is over, and the run that the extension resumes is the one checked', () =>
   session({ compaction: true, env: { CAPTURE: '1' } }, async (f, s) => {
     f.script('worker', ...padded, { text: 'working', tokens: 19000 }, { text: 'captured', tokens: 500 }, slow, { text: 'Resumed. All done.', tokens: 500 })
-    f.script('judge', verdict('unmet', 'item 1 remains'), verdict('unmet', 'item 2 remains'), verdict('met', 'done'))
+    f.script('judge', verdict('met', 'done'))
     await pad(s)
     await s.say('/goal x holds')
-    await until(() => judge(f).length === 3)
+    await until(() => judge(f).length === 1)
     await s.rpc.waitSettled(1)
     await new Promise(done => setTimeout(done, 300))
     const [compaction] = windows(s)
     assert.ok(compaction && compaction[1] - compaction[0] >= 300, 'the compaction ran long enough to see a message sent during it')
     const during = worker(f).filter(r => r.at > compaction[0] && r.at < compaction[1])
     assert.deepEqual(during.map(r => said(r).slice(0, 14)), ['<conversation>'])
-    assert.equal(worker(f).filter(r => said(r).startsWith('The goal does not hold yet')).length, 0, 'the checks of the interrupted runs sent nothing')
+    assert.equal(worker(f).filter(r => said(r).startsWith('The goal does not hold yet')).length, 0, 'the interrupted runs got no follow-up')
+    assert.equal(judge(f).length, 1, 'the interrupted runs and the capture were not checked')
+    assert.ok(judge(f)[0].at > compaction[1], 'no check ran before the compaction was over')
     assert.equal(said(worker(f).at(-1)), 'Resume the work that the capture interrupted.')
     assert.equal((await s.states()).at(-1).status, 'met')
   }))
 
-test('a compaction that an extension takes over and does not resume: the goal goes on once it is over, and once', () =>
+test('a compaction that an extension takes over and does not resume: the goal is checked and goes on once it is over, and once', () =>
   session({ compaction: true, env: { CAPTURE: '1', NO_RESUME: '1' } }, async (f, s) => {
     f.script('worker', ...padded, { text: 'working', tokens: 19000 }, { text: 'captured', tokens: 500 }, slow, { text: 'All done.', tokens: 500 })
-    f.script('judge', verdict('unmet', 'item 1 remains'), verdict('unmet', 'item 2 remains'), verdict('met', 'done'))
+    f.script('judge', verdict('unmet', 'item 1 remains'), verdict('met', 'done'))
     await pad(s)
     await s.say('/goal x holds')
-    await until(() => judge(f).length === 3)
+    await until(() => judge(f).length === 2)
     await new Promise(done => setTimeout(done, 300))
     const [compaction] = windows(s)
     const entries = await s.entries()
     const followUps = worker(f).filter(r => said(r).startsWith('The goal does not hold yet'))
     assert.equal(followUps.length, 1)
     assert.equal(followUps[0].at > compaction[1], true, 'sent after the compaction')
+    assert.ok(judge(f).every(r => r.at > compaction[1]), 'no check ran before the compaction was over')
+    assert.match(words(judge(f)[0].messages.at(-1)), /SUMMARY OF EARLIER WORK: SUMMARY of the work so far/)
     assert.ok(entries.findIndex(e => e.type === 'compaction') < entries.findIndex(e => e.type === 'custom_message' && e.customType === 'goal'))
     assert.equal((await goalMessages(s)).length, 1)
+    assert.equal((await s.states()).at(-1).status, 'met')
+  }))
+
+test('a capture that an extension asks for while the session waits: no check and no follow-up until the compaction after it is over, then the goal goes on', () =>
+  session({ compaction: true }, async (f, s) => {
+    f.script('worker', ...padded, { status: 500 }, { text: 'captured', tokens: 500 }, slow, { text: 'All done.', tokens: 500 })
+    f.script('judge', verdict('unmet', 'item 1 remains'), verdict('met', 'done'))
+    await pad(s)
+    await s.say('/goal x holds')
+    assert.equal((await s.states()).at(-1).status, 'active', 'a run that failed leaves the goal active while the session waits')
+    const n = s.rpc.settled()
+    await s.say('/t-capture')
+    await s.rpc.waitSettled(n + 1)
+    await until(() => judge(f).length === 2)
+    await new Promise(done => setTimeout(done, 300))
+    const [compaction] = windows(s)
+    assert.ok(compaction, 'the extension compacted after the capture')
+    const capture = worker(f).findIndex(r => said(r) === 'capture before the compaction.')
+    assert.equal(said(worker(f)[capture + 1]).slice(0, 14), '<conversation>', 'the capture run ended at its own reply, and the compaction came next')
+    assert.ok(judge(f).every(r => r.at > compaction[1]), 'no check ran before the compaction was over')
+    assert.match(words(judge(f)[0].messages.at(-1)), /SUMMARY OF EARLIER WORK: SUMMARY of the work so far/)
+    const followUps = worker(f).filter(r => said(r).startsWith('The goal does not hold yet'))
+    assert.equal(followUps.length, 1)
+    assert.ok(followUps[0].at > compaction[1], 'sent after the compaction')
     assert.equal((await s.states()).at(-1).status, 'met')
   }))
 

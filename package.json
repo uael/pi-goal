@@ -1,6 +1,6 @@
 {
   "name": "pi-goal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Gives Pi a /goal command: the session keeps working until a stated condition holds, which an independent check of the conversation decides at each stop.",
   "keywords": [
     "pi-package",
